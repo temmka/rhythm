@@ -1,0 +1,73 @@
+name: Build IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and install XcodeGen
+        run: |
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project Rhythm.xcodeproj \
+            -scheme Rhythm \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package Rhythm.ipa
+        run: |
+          rm -rf build/Payload build/Rhythm.ipa
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Rhythm.app build/Payload/Rhythm.app
+          cd build
+          zip -r -y Rhythm.ipa Payload
+          unzip -t Rhythm.ipa
+          ls -lh Rhythm.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rhythm-ipa
+          path: build/Rhythm.ipa
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/Rhythm.ipa --clobber
+          else
+            gh release create "$TAG" build/Rhythm.ipa \
+              --title "Rhythm $TAG" \
+              --notes "Unsigned iOS IPA for sideloading (Sideloadly / AltStore / SideStore / TrollStore). Built automatically by GitHub Actions."
+          fi
