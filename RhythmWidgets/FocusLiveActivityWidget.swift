@@ -3,6 +3,15 @@ import SwiftUI
 import WidgetKit
 
 @available(iOS 16.1, *)
+private func focusActivityIsDone(_ context: ActivityViewContext<FocusActivityAttributes>) -> Bool {
+    if context.state.isFinished { return true }
+    if #available(iOSApplicationExtension 16.2, *) {
+        return context.isStale
+    }
+    return false
+}
+
+@available(iOS 16.1, *)
 struct FocusLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FocusActivityAttributes.self) { context in
@@ -11,7 +20,7 @@ struct FocusLiveActivityWidget: Widget {
                 .activitySystemActionForegroundColor(Theme.textPrimary)
                 .widgetURL(URL(string: "rhythm://focus"))
         } dynamicIsland: { context in
-            let isDone = context.state.isFinished || context.isStale
+            let isDone = focusActivityIsDone(context)
             let accent = context.state.accentColor
 
             return DynamicIsland {
@@ -146,7 +155,7 @@ private struct FocusLockScreenView: View {
     let context: ActivityViewContext<FocusActivityAttributes>
 
     private var isDone: Bool {
-        context.state.isFinished || context.isStale
+        focusActivityIsDone(context)
     }
 
     private var accent: Color {
