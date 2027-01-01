@@ -413,6 +413,30 @@ struct TodayView: View {
                                 } label: {
                                     Label("Запустить фокус", systemImage: "play.fill")
                                 }
+                                Button {
+                                    NotificationManager.requestAuthorization()
+                                    NotificationManager.scheduleSnooze(
+                                        taskId: task.id,
+                                        taskTitle: task.title,
+                                        taskNote: task.note,
+                                        minutes: 15
+                                    )
+                                    HapticManager.success()
+                                } label: {
+                                    Label("Напомнить через 15 мин", systemImage: "bell.badge")
+                                }
+                                Button {
+                                    NotificationManager.requestAuthorization()
+                                    NotificationManager.scheduleSnooze(
+                                        taskId: task.id,
+                                        taskTitle: task.title,
+                                        taskNote: task.note,
+                                        minutes: 60
+                                    )
+                                    HapticManager.success()
+                                } label: {
+                                    Label("Напомнить через 1 час", systemImage: "bell")
+                                }
                             }
                             Button(role: .destructive) {
                                 withAnimation {
@@ -472,6 +496,12 @@ struct TodayView: View {
                     }
 
                     HStack(spacing: 8) {
+                        if let reminder = task.reminder {
+                            Label(reminder.summary(for: task.schedule), systemImage: "bell.fill")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(completed ? Theme.textSecondary : Theme.accent)
+                        }
+
                         if task.isRecurring {
                             Label(task.schedule.summary, systemImage: "repeat")
                                 .font(.caption2)

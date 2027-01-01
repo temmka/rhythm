@@ -101,6 +101,14 @@ enum DateKey {
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
+    static func shortDayMonth(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = ruLocale
+        formatter.calendar = calendar
+        formatter.dateFormat = "d MMM"
+        return formatter.string(from: date)
+    }
+
     static func shortWeekday(for date: Date) -> String {
         Weekday.from(date: date).shortTitle
     }
@@ -246,11 +254,7 @@ enum TaskSchedule: Codable, Equatable {
             if DateKey.isToday(date) {
                 return "Сегодня"
             }
-            let formatter = DateFormatter()
-            formatter.locale = DateKey.ruLocale
-            formatter.calendar = DateKey.calendar
-            formatter.dateFormat = "d MMM"
-            return formatter.string(from: date)
+            return DateKey.shortDayMonth(for: date)
         case .recurring(let weekdays):
             if weekdays == Weekday.everyDaySet {
                 return "Каждый день"
@@ -269,6 +273,50 @@ enum TaskSchedule: Codable, Equatable {
     }
 }
 
+struct TaskReminder: Codable, Equatable, Hashable {
+    var hour: Int
+    var minute: Int
+    /// Optional custom date override (YYYY-MM-DD) for one-time tasks.
+    /// `nil` means the reminder fires on the task's scheduled date.
+    var dateKey: String?
+
+    init(hour: Int, minute: Int, dateKey: String? = nil) {
+        self.hour = min(max(hour, 0), 23)
+        self.minute = min(max(minute, 0), 59)
+        self.dateKey = dateKey
+    }
+
+    var formattedTime: String {
+        String(format: "%02d:%02d", hour, minute)
+    }
+
+    func fireDate(forOneTimeTaskDateKey taskDateKey: String) -> Date? {
+        let effectiveKey = dateKey ?? taskDateKey
+        guard let baseDate = DateKey.date(from: effectiveKey) else { return nil }
+        var components = DateKey.calendar.dateComponents([.year, .month, .day], from: baseDate)
+        components.hour = hour
+        components.minute = minute
+        components.second = 0
+        return DateKey.calendar.date(from: components)
+    }
+
+    func summary(for schedule: TaskSchedule) -> String {
+        switch schedule {
+        case .recurring:
+            return formattedTime
+        case .oneTime(let taskDateKey):
+            guard let customKey = dateKey, customKey != taskDateKey,
+                  let customDate = DateKey.date(from: customKey) else {
+                return formattedTime
+            }
+            if DateKey.isToday(customDate) {
+                return "Сегодня, \(formattedTime)"
+            }
+            return "\(DateKey.shortDayMonth(for: customDate)), \(formattedTime)"
+        }
+    }
+}
+
 struct PlannerTask: Identifiable, Codable, Equatable {
     var id: UUID
     var title: String
@@ -276,6 +324,7 @@ struct PlannerTask: Identifiable, Codable, Equatable {
     var schedule: TaskSchedule
     var color: TaskColor
     var defaultFocusMinutes: Int?
+    var reminder: TaskReminder?
     var createdAt: Date
     var createdDateKey: String
     var isArchived: Bool
@@ -287,6 +336,7 @@ struct PlannerTask: Identifiable, Codable, Equatable {
         schedule: TaskSchedule,
         color: TaskColor = .sage,
         defaultFocusMinutes: Int? = 25,
+        reminder: TaskReminder? = nil,
         createdAt: Date = Date(),
         createdDateKey: String? = nil,
         isArchived: Bool = false
@@ -297,6 +347,7 @@ struct PlannerTask: Identifiable, Codable, Equatable {
         self.schedule = schedule
         self.color = color
         self.defaultFocusMinutes = defaultFocusMinutes
+        self.reminder = reminder
         self.createdAt = createdAt
         self.createdDateKey = createdDateKey ?? DateKey.string(from: createdAt)
         self.isArchived = isArchived
@@ -351,4 +402,217 @@ struct PlannerData: Codable {
     var completions: [String: Set<UUID>] = [:]
     var restDays: Set<String> = []
     var focusSessions: [FocusSessionRecord] = []
+}
+
+// MARK: - Shared Extension-Safe Queries & Anti-Burnout Streaks
+
+extension PlannerData {
+    var recurringTasks: [PlannerTask] {
+        tasks
+            .filter { $0.isRecurring && !$0.isArchived }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    func tasks(for date: Date) -> [PlannerTask] {
+        tasks
+            .filter { $0.isScheduled(on: date) }
+            .sorted { lhs, rhs in
+                if lhs.isRecurring != rhs.isRecurring {
+                    return lhs.isRecurring
+                }
+                return lhs.createdAt < rhs.createdAt
+            }
+    }
+
+    func habitTasks(for date: Date) -> [PlannerTask] {
+        tasks(for: date).filter { $0.isRecurring }
+    }
+
+    func oneTimeTasks(for date: Date) -> [PlannerTask] {
+        tasks(for: date).filter { !$0.isRecurring }
+    }
+
+    func isCompleted(_ task: PlannerTask, on date: Date) -> Bool {
+        isCompleted(taskId: task.id, on: date)
+    }
+
+    func isCompleted(taskId: UUID, on date: Date) -> Bool {
+        let key = DateKey.string(from: date)
+        return completions[key]?.contains(taskId) ?? false
+    }
+
+    func isRestDay(_ date: Date) -> Bool {
+        restDays.contains(DateKey.string(from: date))
+    }
+
+    func completionProgress(for date: Date) -> (completed: Int, total: Int) {
+        let dayTasks = tasks(for: date)
+        let key = DateKey.string(from: date)
+        let completedSet = completions[key] ?? []
+        let completed = dayTasks.filter { completedSet.contains($0.id) }.count
+        return (completed, dayTasks.count)
+    }
+
+    func dayCompletionRatio(for date: Date) -> Double {
+        let progress = completionProgress(for: date)
+        guard progress.total > 0 else { return 0 }
+        return Double(progress.completed) / Double(progress.total)
+    }
+
+    func focusMinutes(for date: Date) -> Int {
+        let key = DateKey.string(from: date)
+        return focusSessions
+            .filter { $0.dateKey == key }
+            .reduce(0) { $0 + $1.durationMinutes }
+    }
+
+    func focusMinutesThisWeek(referenceDate: Date = Date()) -> Int {
+        let keys = Set(DateKey.weekDays(containing: referenceDate).map { DateKey.string(from: $0) })
+        return focusSessions
+            .filter { keys.contains($0.dateKey) }
+            .reduce(0) { $0 + $1.durationMinutes }
+    }
+
+    func completedCountThisWeek(referenceDate: Date = Date()) -> Int {
+        let keys = DateKey.weekDays(containing: referenceDate).map { DateKey.string(from: $0) }
+        return keys.reduce(0) { total, key in
+            total + (completions[key]?.count ?? 0)
+        }
+    }
+
+    func task(byId id: UUID) -> PlannerTask? {
+        tasks.first { $0.id == id }
+    }
+
+    func habitStreak(for task: PlannerTask, referenceDate: Date = Date()) -> Int {
+        guard case .recurring(let weekdays) = task.schedule, !weekdays.isEmpty else {
+            return 0
+        }
+        let today = DateKey.startOfDay(referenceDate)
+        let createdDate = DateKey.date(from: task.createdDateKey).map(DateKey.startOfDay) ?? today
+        var streak = 0
+        var cursor = today
+        var guardDays = 0
+
+        while cursor >= createdDate && guardDays < 366 {
+            guardDays += 1
+            let key = DateKey.string(from: cursor)
+            let isScheduledDay = weekdays.contains(Weekday.from(date: cursor))
+
+            if isScheduledDay {
+                let completed = completions[key]?.contains(task.id) ?? false
+                if completed {
+                    streak += 1
+                } else if restDays.contains(key) {
+                    // Rest day gently preserves streak
+                } else if DateKey.isSameDay(cursor, today) {
+                    // Today isn't over yet
+                } else {
+                    break
+                }
+            }
+            cursor = DateKey.addDays(-1, to: cursor)
+        }
+        return streak
+    }
+
+    func bestHabitStreak(for task: PlannerTask, referenceDate: Date = Date()) -> Int {
+        guard case .recurring(let weekdays) = task.schedule, !weekdays.isEmpty else {
+            return 0
+        }
+        let today = DateKey.startOfDay(referenceDate)
+        let start = DateKey.date(from: task.createdDateKey).map(DateKey.startOfDay) ?? today
+        guard start <= today else { return 0 }
+
+        var best = 0
+        var current = 0
+        var cursor = start
+        var guardDays = 0
+
+        while cursor <= today && guardDays < 730 {
+            guardDays += 1
+            let key = DateKey.string(from: cursor)
+            if weekdays.contains(Weekday.from(date: cursor)) {
+                if completions[key]?.contains(task.id) ?? false {
+                    current += 1
+                    best = max(best, current)
+                } else if restDays.contains(key) || DateKey.isSameDay(cursor, today) {
+                    // Preserve streak on rest days and unfinished today
+                } else {
+                    current = 0
+                }
+            }
+            cursor = DateKey.addDays(1, to: cursor)
+        }
+        return best
+    }
+
+    func overallStreak(referenceDate: Date = Date()) -> Int {
+        let today = DateKey.startOfDay(referenceDate)
+        guard let earliestDate = earliestRelevantDate() else { return 0 }
+
+        var streak = 0
+        var cursor = today
+        var guardDays = 0
+
+        while cursor >= earliestDate && guardDays < 366 {
+            guardDays += 1
+            let key = DateKey.string(from: cursor)
+            let progress = completionProgress(for: cursor)
+
+            if progress.completed > 0 {
+                streak += 1
+            } else if restDays.contains(key) || progress.total == 0 {
+                // Rest days or unscheduled days bridge gently without resetting
+            } else if DateKey.isSameDay(cursor, today) {
+                // Today is still in progress
+            } else {
+                break
+            }
+            cursor = DateKey.addDays(-1, to: cursor)
+        }
+        return streak
+    }
+
+    func bestOverallStreak(referenceDate: Date = Date()) -> Int {
+        let today = DateKey.startOfDay(referenceDate)
+        guard let start = earliestRelevantDate(), start <= today else { return 0 }
+
+        var best = 0
+        var current = 0
+        var cursor = start
+        var guardDays = 0
+
+        while cursor <= today && guardDays < 730 {
+            guardDays += 1
+            let key = DateKey.string(from: cursor)
+            let progress = completionProgress(for: cursor)
+
+            if progress.completed > 0 {
+                current += 1
+                best = max(best, current)
+            } else if restDays.contains(key) || progress.total == 0 || DateKey.isSameDay(cursor, today) {
+                // Preserve streak gently
+            } else {
+                current = 0
+            }
+            cursor = DateKey.addDays(1, to: cursor)
+        }
+        return best
+    }
+
+    private func earliestRelevantDate() -> Date? {
+        var dates: [Date] = []
+        for task in tasks {
+            if let d = DateKey.date(from: task.createdDateKey) {
+                dates.append(DateKey.startOfDay(d))
+            }
+        }
+        for key in completions.keys where !(completions[key]?.isEmpty ?? true) {
+            if let d = DateKey.date(from: key) {
+                dates.append(DateKey.startOfDay(d))
+            }
+        }
+        return dates.min()
+    }
 }

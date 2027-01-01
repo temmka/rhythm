@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -48,6 +51,8 @@ jobs:
           rm -rf build/Payload build/Rhythm.ipa
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/Rhythm.app build/Payload/Rhythm.app
+          test -d build/Payload/Rhythm.app/PlugIns/RhythmWidgets.appex
+          ls -la build/Payload/Rhythm.app/PlugIns
           cd build
           zip -r -y Rhythm.ipa Payload
           unzip -t Rhythm.ipa
@@ -60,10 +65,11 @@ jobs:
           path: build/Rhythm.ipa
 
       - name: Publish to GitHub Release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.0.0"
+          TAG="v1.1.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/Rhythm.ipa --clobber
           else

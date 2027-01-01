@@ -280,9 +280,16 @@ struct HabitsStatsView: View {
                         Text(habit.title)
                             .font(.body.weight(.semibold))
                             .foregroundColor(Theme.textPrimary)
-                        Text(habit.schedule.summary)
-                            .font(.caption)
-                            .foregroundColor(Theme.textSecondary)
+                        HStack(spacing: 8) {
+                            Text(habit.schedule.summary)
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                            if let reminder = habit.reminder {
+                                Label(reminder.formattedTime, systemImage: "bell.fill")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(Theme.accent)
+                            }
+                        }
                     }
 
                     Spacer()
