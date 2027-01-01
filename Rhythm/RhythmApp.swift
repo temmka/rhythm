@@ -26,11 +26,15 @@ struct RhythmApp: App {
                     notificationDelegate.onOpenTask = { taskId in
                         store.openTask(id: taskId)
                     }
+                    if timerManager.state == .idle {
+                        FocusLiveActivityManager.cleanupOrphanedActivities()
+                    }
                 }
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active {
                         store.reloadFromDisk()
                         NotificationManager.syncTaskReminders(from: store.data)
+                        timerManager.handleAppBecameActive()
                     }
                 }
                 .onOpenURL { url in

@@ -21,6 +21,7 @@ final class FocusTimerManager: ObservableObject {
     @Published var remainingSeconds: Int = 25 * 60
     @Published var activeTaskId: UUID?
     @Published var activeTaskTitle: String = ""
+    @Published var activeTaskColor: TaskColor?
 
     var onFocusCompleted: ((UUID?, String, Int) -> Void)?
 
@@ -47,6 +48,7 @@ final class FocusTimerManager: ObservableObject {
     func selectTask(_ task: PlannerTask?) {
         activeTaskId = task?.id
         activeTaskTitle = task?.title ?? ""
+        activeTaskColor = task?.color
         if let minutes = task?.defaultFocusMinutes, state == .idle, phase == .focus {
             setDuration(minutes: minutes)
         }
@@ -57,10 +59,17 @@ final class FocusTimerManager: ObservableObject {
         phase = .focus
         activeTaskId = task.id
         activeTaskTitle = task.title
+        activeTaskColor = task.color
         let minutes = task.defaultFocusMinutes ?? 25
         totalDurationSeconds = minutes * 60
         remainingSeconds = totalDurationSeconds
         start()
+    }
+
+    func handleAppBecameActive() {
+        if state == .running {
+            tick()
+        }
     }
 
     func setDuration(minutes: Int) {
@@ -71,6 +80,7 @@ final class FocusTimerManager: ObservableObject {
         remainingSeconds = totalDurationSeconds
         targetEndDate = nil
         NotificationManager.cancelTimerNotification()
+        FocusLiveActivityManager.endImmediately()
         updateIdleTimer(disabled: false)
     }
 
@@ -86,12 +96,27 @@ final class FocusTimerManager: ObservableObject {
         if remainingSeconds <= 0 {
             remainingSeconds = totalDurationSeconds
         }
-        targetEndDate = Date().addingTimeInterval(TimeInterval(remainingSeconds))
+        let now = Date()
+        let endDate = now.addingTimeInterval(TimeInterval(remainingSeconds))
+        let elapsed = max(0, totalDurationSeconds - remainingSeconds)
+        let startDate = now.addingTimeInterval(-TimeInterval(elapsed))
+        targetEndDate = endDate
         state = .running
         NotificationManager.scheduleTimerEnd(
             in: TimeInterval(remainingSeconds),
             taskTitle: activeTaskTitle.isEmpty ? nil : activeTaskTitle,
             isBreak: phase == .shortBreak
+        )
+        FocusLiveActivityManager.startOrUpdate(
+            taskTitle: activeTaskTitle,
+            isBreak: phase == .shortBreak,
+            color: activeTaskColor,
+            startDate: startDate,
+            endDate: endDate,
+            totalDurationSeconds: totalDurationSeconds,
+            isPaused: false,
+            pausedRemainingSeconds: remainingSeconds,
+            isFinished: false
         )
         updateIdleTimer(disabled: true)
         startTicker()
@@ -107,6 +132,18 @@ final class FocusTimerManager: ObservableObject {
         state = .paused
         stopTicker()
         NotificationManager.cancelTimerNotification()
+        let now = Date()
+        FocusLiveActivityManager.startOrUpdate(
+            taskTitle: activeTaskTitle,
+            isBreak: phase == .shortBreak,
+            color: activeTaskColor,
+            startDate: now,
+            endDate: now,
+            totalDurationSeconds: totalDurationSeconds,
+            isPaused: true,
+            pausedRemainingSeconds: remainingSeconds,
+            isFinished: false
+        )
         updateIdleTimer(disabled: false)
         HapticManager.impact(.light)
     }
@@ -123,6 +160,7 @@ final class FocusTimerManager: ObservableObject {
         state = .idle
         remainingSeconds = totalDurationSeconds
         NotificationManager.cancelTimerNotification()
+        FocusLiveActivityManager.endImmediately()
         updateIdleTimer(disabled: false)
         HapticManager.impact(.light)
     }
@@ -144,6 +182,7 @@ final class FocusTimerManager: ObservableObject {
         remainingSeconds = defaultMinutes
         targetEndDate = nil
         NotificationManager.cancelTimerNotification()
+        FocusLiveActivityManager.endImmediately()
         updateIdleTimer(disabled: false)
     }
 
@@ -179,6 +218,12 @@ final class FocusTimerManager: ObservableObject {
         remainingSeconds = 0
         state = .finished
         NotificationManager.cancelTimerNotification()
+        FocusLiveActivityManager.finish(
+            taskTitle: activeTaskTitle,
+            isBreak: phase == .shortBreak,
+            color: activeTaskColor,
+            totalDurationSeconds: totalDurationSeconds
+        )
         updateIdleTimer(disabled: false)
         HapticManager.success()
 
